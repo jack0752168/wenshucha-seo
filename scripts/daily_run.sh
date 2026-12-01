@@ -86,9 +86,7 @@ echo
 echo "--- [6/7] 抓取漏斗体检(nginx 一手数据:蜘蛛来没来/推送有没有用)---"
 # 2026-07-22 教训:以前只报「我跑了没」,从不报「有没有用」,内页 13 个月没被抓都没发现。
 # 这一步是整个日报里唯一的疗效仪表,永远不许删。
-python3 scripts/crawl_health.py 2>&1 | tee /tmp/seo_daily_crawl.out
-# 漏斗历史留档(weekly 算周环比用;必须 --jsonl 单行,--json 多行会毁掉按行解析)
-python3 scripts/crawl_health.py --jsonl >> state/crawl_history.jsonl 2>/dev/null || true
+python3 scripts/crawl_health.py --daily 2>&1 | tee /tmp/seo_daily_crawl.out
 
 echo
 echo "--- [7/8] 访问量与来源(Jack 2026-08-18 定案:日报头条就是这个)---"

@@ -66,7 +66,7 @@ else:
     a, b = rows[0], rows[-1]
     print()
     print(f"- 首页占比 {a['home_share']:.0%} → {b['home_share']:.0%}"
-          f"(越低越好,>85% 说明内页还是进不去)")
+          f"（主站日誌中首頁請求的比例）")
     print(f"- 百度未抓页 {a['baidu_uncrawled_n']} → {b['baidu_uncrawled_n']}(目标每周递减)")
 PYEOF
 echo "" >> "$REPORT"

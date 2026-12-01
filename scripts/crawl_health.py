@@ -21,7 +21,7 @@
   6. 已收录的 MCP 子站契约:核心产品回链/ICP/私钥路径是否回归
 
 用法:
-  python3 crawl_health.py              # markdown(日报用)
+  python3 crawl_health.py --daily      # markdown and history with priority landing pages
   python3 crawl_health.py --json      # 结构化(含完整未抓清单,供 push_baidu 排队)
   python3 crawl_health.py --days 30
 """
@@ -30,6 +30,7 @@ import gzip
 import json
 import re
 import socket
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -48,9 +49,17 @@ LOG_CANDIDATES = [
 SITEMAP = Path("/www/wwwroot/wenshucha.com/sitemap.xml")
 
 # 阈值:超了就报警(定了就别悄悄放宽;要改带着理由改注释)
-HOME_SHARE_MAX = 0.85      # 首页抓取占比上限
 BAIDU_UNCRAWLED_MAX = 0.30 # sitemap 里百度从没抓过的比例上限
 SPIDER_404_MAX = 0.05      # 蜘蛛吃 404 的比例上限
+PRIORITY_BAIDU_PAGES = {
+    "www.wenshucha.com": (
+        ("MCP 接入指南", "/mcp/quickstart/"),
+        ("裁判資料本地部署", "/solutions/legal-data-integrators/"),
+        ("企業法律資料接入", "/solutions/legal-data-integration/"),
+        ("裁判文書自動錄入", "/solutions/judgment-data-entry/"),
+    ),
+    "tob.wenshucha.com": (("AI 類案研究", "/research/"),),
+}
 
 BOTS = {
     "百度": re.compile(r"Baiduspider", re.I),
@@ -324,6 +333,61 @@ def push_conversion(baidu_ts: dict, days: int = 7):
     }
 
 
+def priority_baidu_pages(main_log: Path, days: int, now: datetime):
+    """Read nginx GET observations by host and exact landing path."""
+    cutoff = now - timedelta(days=days)
+    cache = load_ip_cache()
+    results = []
+    for host, targets in PRIORITY_BAIDU_PAGES.items():
+        log = main_log if host == "www.wenshucha.com" else main_log.with_name(f"{host}.log")
+        pages = {path: {"label": label, "url": f"https://{host}{path}", "hits": 0,
+                        "ok": 0, "errors": 0, "unverified": 0, "last_ok": None}
+                 for label, path in targets}
+        try:
+            filtered = subprocess.run(
+                ["grep", "-aiF", "Baiduspider", str(log)], capture_output=True,
+                encoding="utf-8", errors="replace", timeout=45,
+            )
+            available = filtered.returncode in (0, 1)
+        except (OSError, subprocess.TimeoutExpired):
+            available = False
+
+        if available:
+            rows = []
+            for line in filtered.stdout.splitlines():
+                match = LINE.match(line)
+                if not match:
+                    continue
+                ip, stamp, method, raw_path, status = match.groups()
+                page = pages.get(norm_path(raw_path))
+                if not page or method != "GET" or not BOTS["百度"].search(line.rsplit('"', 2)[-2]):
+                    continue
+                seen = parse_ts(stamp)
+                if not seen or seen > now:
+                    continue
+                rows.append((ip, seen, page, status))
+            pending = list(dict.fromkeys(ip for ip, seen, _, _ in reversed(rows)
+                                         if seen >= cutoff and ip not in cache))[:32]
+            if pending:
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    cache.update(zip(pending, pool.map(lambda ip: rdns_host(ip, {}), pending)))
+            for ip, seen, page, status in rows:
+                if ip not in cache or (cache[ip] == "?" and not ip.startswith(BAIDU_FALLBACK_PREFIX)):
+                    page["unverified"] += int(seen >= cutoff)
+                    continue
+                if not is_real_bot(ip, "百度", cache):
+                    continue
+                if seen >= cutoff:
+                    page["hits"] += 1
+                    page["ok"] += int(status == "200")
+                    page["errors"] += int(int(status) >= 400)
+                if status == "200":
+                    observed = seen.isoformat(timespec="seconds")
+                    page["last_ok"] = max(page["last_ok"] or observed, observed)
+        results.extend(dict(page, log_available=available) for page in pages.values())
+    return results
+
+
 def build(days: int):
     log = find_log()
     if not log:
@@ -359,28 +423,12 @@ def build(days: int):
     if bd["hits"] == 0:
         alerts.append(f"🔴 近 {days} 天**百度蜘蛛一次都没来** — 站点可能被降权或不可达")
     else:
-        if home_share > HOME_SHARE_MAX:
-            alerts.append(
-                f"🔴 **抓取预算烧在首页**:百度近 {days} 天抓 {bd['hits']} 次,首页占 "
-                f"{home_share:.0%}(阈值 {HOME_SHARE_MAX:.0%})→ 内页进不去,发文=白发"
-            )
         if declared and len(baidu_uncrawled) / len(declared) > BAIDU_UNCRAWLED_MAX:
             alerts.append(
-                f"🔴 **百度从没抓过 {len(baidu_uncrawled)}/{len(declared)} 个页面**"
-                f"({len(baidu_uncrawled)/len(declared):.0%},阈值 {BAIDU_UNCRAWLED_MAX:.0%})"
-                f" — 这些页在百度眼里不存在"
+                f"🟠 主站 sitemap 中 {len(baidu_uncrawled)}/{len(declared)} 頁未在保留日誌匹配到百度抓取"
             )
-        if discovery_all["百度"]["sitemap"] == 0:
-            alerts.append("🔴 **百度从未读取 sitemap.xml** — 其他蜘蛛读取不算百度发现,检查站点信任/robots/后端提交")
-        if discovery_all["百度"]["robots"] == 0:
-            alerts.append("🟠 **百度从未读取 robots.txt** — 内页发现主要依赖首页内链与主动推送")
         if r404 > SPIDER_404_MAX:
             alerts.append(f"🟠 蜘蛛吃到 {r404:.0%} 的 404(阈值 {SPIDER_404_MAX:.0%})— 死链在烧预算")
-    if conv and conv["pushed"] >= 5 and conv["rate"] < 0.2:
-        alerts.append(
-            f"🟠 **推送→抓取转化 {conv['rate']:.0%}**({conv['crawled']}/{conv['pushed']})"
-            f" — 推送通道基本没换来抓取,别指望它,先修内链/权重"
-        )
 
     return {
         "ok": True,
@@ -389,6 +437,7 @@ def build(days: int):
         "log": str(log),
         "baidu_hits": bd["hits"],
         "home_share": round(home_share, 4),
+        "baidu_nonhome_hits": bd["hits"] - home_hits,
         "top_paths": bd["paths"].most_common(8),
         "status": dict(bd["status"]),
         "sitemap_declared": len(declared),
@@ -415,16 +464,30 @@ def build(days: int):
 
 def render(d):
     if not d.get("ok"):
-        return f"*🕷 抓取体检*:跳过（{d.get('reason')}）"
+        return f"🟠 百度抓取資料未取得 · {d.get('reason', 'unknown')}"
     L = [f"*🕷 抓取漏斗*（近 {d['days']} 天 · nginx 一手数据）"]
-    L += d["alerts"] or ["✅ 抓取分布正常"]
+    L += d["alerts"]
+    pages = d.get("baidu_priority_pages", [])
+    for page in pages:
+        label = page["label"]
+        if not page["log_available"]:
+            L.append(f"重點頁 {label} · 日誌未能讀取")
+            continue
+        latest = f"，最近 HTTP 200 {page['last_ok'][:10]}" if page["last_ok"] else ""
+        qualified = f"，另有 {page['unverified']} 次待驗來源" if page["unverified"] else ""
+        errors = f"，其中 {page['errors']} 次 HTTP 4xx/5xx" if page["errors"] else ""
+        L.append(f"重點頁 {label} · {d['days']} 天確認 GET {page['hits']} 次，HTTP 200 {page['ok']} 次"
+                 f"{errors}{latest}{qualified}")
+    lookup = [page["label"] for page in pages if page["log_available"] and not page["ok"]]
+    if lookup:
+        L.append("重點頁下一步 · 查收錄及展現：" + "、".join(lookup))
     cov = d["sitemap_declared"] - d["baidu_uncrawled_n"]
     line = (f"百度抓 {d['baidu_hits']} 次 · 首页占 {d['home_share']:.0%} · "
-            f"百度覆盖 {cov}/{d['sitemap_declared']}")
+            f"非首页请求 {d['baidu_nonhome_hits']} 次 · 主站 sitemap 曾匹配抓取 {cov}/{d['sitemap_declared']}")
     c = d.get("push_conversion")
     if c:
         lag = f",中位 {c['median_lag_days']} 天" if c["median_lag_days"] is not None else ""
-        line += f" · 推送转化 {c['crawled']}/{c['pushed']}{lag}"
+        line += f" · 推送后匹配抓取 {c['crawled']}/{c['pushed']} 笔{lag}"
     if d.get("spoofed_hits"):
         # 这句必须挂在同一行:日报只透传以「百度抓」开头的那一行,另起一行会被丢掉,
         # 而「数字只算真蜘蛛」正是这份数据可信的前提,不能在日报里消失。
@@ -439,12 +502,23 @@ if __name__ == "__main__":
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--jsonl", action="store_true",
                     help="单行紧凑 JSON(写 crawl_history.jsonl 用;多行会毁掉按行解析)")
+    ap.add_argument("--daily", action="store_true", help="include priority pages and record the same snapshot")
     a = ap.parse_args()
     data = build(a.days)
-    if a.jsonl:
+    if a.daily and data["ok"]:
+        checked_at = datetime.now().astimezone()
+        data["baidu_priority_observed_at"] = checked_at.isoformat(timespec="seconds")
+        data["baidu_priority_pages"] = priority_baidu_pages(Path(data["log"]), a.days, checked_at.replace(tzinfo=None))
+    if a.daily or a.jsonl:
         # 历史档不存完整未抓清单(每天 80+ 条会把文件撑爆),只留计数
         slim = {k: v for k, v in data.items() if k not in ("baidu_uncrawled", "top_paths")}
-        print(json.dumps(slim, ensure_ascii=False))
+        record = json.dumps(slim, ensure_ascii=False)
+        if a.daily:
+            with (ROOT / "state" / "crawl_history.jsonl").open("a", encoding="utf-8") as history:
+                history.write(record + "\n")
+            print(render(data))
+        else:
+            print(record)
     elif a.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:

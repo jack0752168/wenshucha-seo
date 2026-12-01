@@ -84,6 +84,7 @@ def parse_input(raw: str) -> dict:
     # 红/橙告警 = 疗效出问题,必须置顶;正常时只取那行汇总数字塞进状态行。
     data["crawl_alerts"] = []
     data["crawl_line"] = ""
+    data["crawl_priority"] = []
     seg = raw.split("=== CRAWL ===")
     if len(seg) > 1:
         for line in seg[1].strip().splitlines():
@@ -92,6 +93,8 @@ def parse_input(raw: str) -> dict:
                 data["crawl_alerts"].append(line)
             elif line.startswith("百度抓"):
                 data["crawl_line"] = line
+            elif line.startswith("重點頁"):
+                data["crawl_priority"].append(line)
 
     return data
 
@@ -128,14 +131,12 @@ def build(data: dict) -> str:
         L.extend(data["traffic"])
         L.append("")
 
-    # ★ 疗效告警置顶:抓取漏斗断了(蜘蛛不进内页/推送零转化)比排名重要,
-    #   因为漏斗断着的时候排名数字毫无意义 —— 2026-07-22 的教训。
     if data.get("crawl_alerts"):
         L.extend(data["crawl_alerts"])
-        # 定性一行(2026-07-29 白杨化重构):红字是真实的,但别误读成主线在恶化——
-        # 自有站百度线已定性为背景任务(发现链卡「关联主体」,钥匙在 Jack);
-        # 获客主线 = 站外容器(百家号自动发文)+ AI 引用(月检),另有报告。
-        L.append("_↳ 百度自有站线=背景任务(卡关联主体,钥匙在Jack);主线=站外容器+GEO,见分发报告与月度AI引用检_")
+        L.append("")
+    if data.get("crawl_priority"):
+        L.append("*百度重點落地頁 · nginx 抓取紀錄（收錄與展現另查）*")
+        L.extend(data["crawl_priority"])
         L.append("")
 
     # ★ 主体 = 关键词 + 排名涨跌(Jack 只看这个,其余全砍)
@@ -155,9 +156,7 @@ def build(data: dict) -> str:
     else:
         bd = f"百度推送 {data['baidu_success']}" if data["baidu_success"] else "⚠️ 百度推送 0(查配额)"
         crawl = f" · {data['crawl_line']}" if data.get("crawl_line") else ""
-        # 「体系正常」只在疗效也正常时才许说 —— 管道通了但没疗效,不叫正常
-        head = "体系正常" if not data.get("crawl_alerts") else "管道在跑,疗效见顶部红字"
-        L.append(f"_{head} · {bd} · IndexNow {data['indexnow_total_urls']} · SSL 全绿{crawl}_")
+        L.append(f"_技術指標 · {bd} · IndexNow {data['indexnow_total_urls']} · SSL 全绿{crawl}_")
 
     return "\n".join(L)
 
