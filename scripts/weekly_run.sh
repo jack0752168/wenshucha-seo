@@ -56,12 +56,12 @@ rows = [by_day[k] for k in sorted(by_day)][-14:]
 if not rows:
     print("(漏斗历史尚未积累,daily_run 每天写一条,下周起有周环比)")
 else:
-    print("| 日期 | 百度抓取 | 首页占比 | 百度覆盖 | 推送转化 |")
+    print("| 日期 | 百度抓取 | 首页占比 | 百度覆盖 | 主站送件後匹配抓取 |")
     print("|---|---|---|---|---|")
     for d in rows[-7:]:
         cov = f"{d['sitemap_declared']-d['baidu_uncrawled_n']}/{d['sitemap_declared']}"
         c = d.get("push_conversion")
-        conv = f"{c['crawled']}/{c['pushed']}" if c else "—"
+        conv = f"{c['crawled']}/{c['pushed']}" if c and c.get('site') == 'www.wenshucha.com' else "—"
         print(f"| {d['date']} | {d['baidu_hits']} | {d['home_share']:.0%} | {cov} | {conv} |")
     a, b = rows[0], rows[-1]
     print()

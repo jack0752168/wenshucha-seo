@@ -34,6 +34,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -300,22 +301,35 @@ def mcp_contract_probe():
     }
 
 
-def push_conversion(baidu_ts: dict, days: int = 7):
-    """近 N 天推送的 URL,推送后到底被百度抓了没 —— 推送通道的疗效。"""
+def accepted_baidu_urls():
     if not PUSH_LOG.exists():
-        return None
-    now = datetime.now()
-    rows = []
+        return
     for line in PUSH_LOG.read_text().splitlines():
         try:
             r = json.loads(line)
             ts = datetime.fromisoformat(r["ts"])
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             continue
-        if (now - ts).days > days:
-            continue
+        if ts.tzinfo is not None:
+            ts = ts.astimezone().replace(tzinfo=None)
         for u in r.get("urls", []):
-            rows.append((norm_path(re.sub(r"^https?://[^/]+", "", u)), ts))
+            if isinstance(u, str):
+                yield u, ts
+
+
+def push_conversion(baidu_ts: dict, days: int = 7):
+    """Match only main-site receipts against the main-site nginx log."""
+    now = datetime.now()
+    cutoff = now - timedelta(days=days)
+    rows = []
+    for url, ts in accepted_baidu_urls():
+        if cutoff <= ts <= now:
+            try:
+                parsed = urlsplit(url)
+                if parsed.hostname in ("www.wenshucha.com", "wenshucha.com"):
+                    rows.append((norm_path(parsed.path), ts))
+            except ValueError:
+                continue
     if not rows:
         return None
     crawled = lag_days = 0
@@ -326,6 +340,7 @@ def push_conversion(baidu_ts: dict, days: int = 7):
             crawled += 1
             lags.append((min(after) - pts).total_seconds() / 86400)
     return {
+        "site": "www.wenshucha.com",
         "pushed": len(rows),
         "crawled": crawled,
         "rate": round(crawled / len(rows), 4),
@@ -337,6 +352,10 @@ def priority_baidu_pages(main_log: Path, days: int, now: datetime):
     """Read nginx GET observations by host and exact landing path."""
     cutoff = now - timedelta(days=days)
     cache = load_ip_cache()
+    accepted = {}
+    for url, ts in accepted_baidu_urls():
+        if ts <= now:
+            accepted[url] = max(accepted.get(url, ts), ts)
     results = []
     for host, targets in PRIORITY_BAIDU_PAGES.items():
         log = main_log if host == "www.wenshucha.com" else main_log.with_name(f"{host}.log")
@@ -384,7 +403,10 @@ def priority_baidu_pages(main_log: Path, days: int, now: datetime):
                 if status == "200":
                     observed = seen.isoformat(timespec="seconds")
                     page["last_ok"] = max(page["last_ok"] or observed, observed)
-        results.extend(dict(page, log_available=available) for page in pages.values())
+        for page in pages.values():
+            submitted = accepted.get(page["url"])
+            page["last_accepted_push"] = submitted.isoformat(timespec="seconds") if submitted else None
+            results.append(dict(page, log_available=available))
     return results
 
 
@@ -476,8 +498,12 @@ def render(d):
         latest = f"，最近 HTTP 200 {page['last_ok'][:10]}" if page["last_ok"] else ""
         qualified = f"，另有 {page['unverified']} 次待驗來源" if page["unverified"] else ""
         errors = f"，其中 {page['errors']} 次 HTTP 4xx/5xx" if page["errors"] else ""
+        submitted = page.get("last_accepted_push")
+        receipt = f"，最近送件受理 {submitted[:10]}" if submitted else "，未見送件回執"
+        if submitted:
+            receipt += "（後續已抓取）" if page["last_ok"] and page["last_ok"] >= submitted else "（未見後續 HTTP 200）"
         L.append(f"重點頁 {label} · {d['days']} 天確認 GET {page['hits']} 次，HTTP 200 {page['ok']} 次"
-                 f"{errors}{latest}{qualified}")
+                 f"{errors}{latest}{qualified}{receipt}")
     lookup = [page["label"] for page in pages if page["log_available"] and not page["ok"]]
     if lookup:
         L.append("重點頁下一步 · 查收錄及展現：" + "、".join(lookup))
@@ -487,7 +513,7 @@ def render(d):
     c = d.get("push_conversion")
     if c:
         lag = f",中位 {c['median_lag_days']} 天" if c["median_lag_days"] is not None else ""
-        line += f" · 推送后匹配抓取 {c['crawled']}/{c['pushed']} 笔{lag}"
+        line += f" · 主站送件後匹配抓取 {c['crawled']}/{c['pushed']} 筆{lag}"
     if d.get("spoofed_hits"):
         # 这句必须挂在同一行:日报只透传以「百度抓」开头的那一行,另起一行会被丢掉,
         # 而「数字只算真蜘蛛」正是这份数据可信的前提,不能在日报里消失。

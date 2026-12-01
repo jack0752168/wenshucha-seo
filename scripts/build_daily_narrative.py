@@ -72,9 +72,12 @@ def parse_input(raw: str) -> dict:
         if days < 30:
             data["ssl_alerts"].append(entry)
 
-    # 百度推送:{"remain":N,"success":M}(顺序不定)
-    rm = re.search(r'"remain"\s*:\s*(\d+)', raw)
-    sm = re.search(r'"success"\s*:\s*(\d+)', raw)
+    baidu = re.search(r"=== BAIDU ===\n(.*?)(?==== [A-Z]+ ===|\Z)", raw, re.S)
+    section = baidu.group(1) if baidu else ""
+    rm = re.search(r'"remain"\s*:\s*(\d+)', section)
+    sm = re.search(r'"success"\s*:\s*(\d+)', section)
+    p = re.search(r"^百度送件站點: ((?:www|tob)\.wenshucha\.com)$", section, re.M)
+    data["baidu_site"] = p.group(1) if p else None
     if sm:
         data["baidu_success"] = int(sm.group(1))
     if rm:
@@ -154,7 +157,8 @@ def build(data: dict) -> str:
         hosts = ", ".join(s["host"] for s in data["ssl_alerts"])
         L.append(f"⚠️ *SSL 告警:* {hosts} 即将到期,该续证书")
     else:
-        bd = f"百度推送 {data['baidu_success']}" if data["baidu_success"] else "⚠️ 百度推送 0(查配额)"
+        site = f"（{data['baidu_site']}）" if data.get("baidu_site") else ""
+        bd = f"百度受理 {data['baidu_success']} 筆{site}" if data["baidu_success"] else f"百度本輪未見受理回執{site}"
         crawl = f" · {data['crawl_line']}" if data.get("crawl_line") else ""
         L.append(f"_技術指標 · {bd} · IndexNow {data['indexnow_total_urls']} · SSL 全绿{crawl}_")
 

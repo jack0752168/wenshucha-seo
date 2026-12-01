@@ -24,6 +24,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, date, timedelta
 from pathlib import Path
+from crawl_health import PRIORITY_BAIDU_PAGES
 
 try:
     import yaml
@@ -65,6 +66,7 @@ SITE = SITES.get(_sel) or SITES["www"]
 DOMAIN = SITE["domain"]
 LIMIT = 10
 PUSH_COOLDOWN_DAYS = 14
+NO_PRIORITY_TARGETS = 3
 HOME = {f"https://{DOMAIN}", f"https://{DOMAIN}/"}
 
 
@@ -224,6 +226,7 @@ def select(urls: list) -> list:
 
 def push(urls: list) -> int:
     endpoint = f"http://data.zz.baidu.com/urls?site=https://{DOMAIN}&token={TOKEN}"
+    print(f"百度送件站點: {DOMAIN}")
     print(f"百度推送 {len(urls)} 个 URL:")
     for u in urls:
         print(f"  · {u}")
@@ -275,19 +278,63 @@ def push(urls: list) -> int:
         return 1
 
 
+def dispatch(urls, plan_only):
+    if plan_only:
+        print(f"(--plan 干跑,不占配额)明日队列 {len(urls)} 条:")
+        for url in urls:
+            print(f"  · {url}")
+        return 0
+    return push(urls)
+
+
+def recently_crawled_priority_urls():
+    history = STATE_DIR / "crawl_history.jsonl"
+    try:
+        rows = history.read_text().splitlines()
+    except OSError:
+        return set()
+    for row in reversed(rows[-5:]):
+        try:
+            snapshot = json.loads(row)
+            observed = datetime.fromisoformat(snapshot["baidu_priority_observed_at"])
+            now = datetime.now(observed.tzinfo)
+            if not timedelta(0) <= now - observed <= timedelta(hours=36):
+                continue
+            return {page["url"] for page in snapshot["baidu_priority_pages"]
+                    if page["log_available"] and page["ok"] > 0}
+        except (ValueError, KeyError, TypeError):
+            continue
+    return set()
+
+
 def main():
+    plan_only = "--plan" in sys.argv
+    priority_only = "--priority-only" in sys.argv
     if not TOKEN:
         print("⏭️  跳过百度推送:secrets/baidu_push_token 不存在")
         return 0
-    plan_only = "--plan" in sys.argv
     if not plan_only and PUSH_STATE.exists():
         try:
             st = json.loads(PUSH_STATE.read_text())
-            if st.get("date") == str(date.today()) and st.get("success", 0) > 0:
-                print(f"⏭️  今天已推过 {st['success']} 条,跳过(幂等)")
+            if st.get("date") == str(date.today()) and (st.get("success", 0) > 0 or st.get("note") == "over quota"):
+                print(f"⏭️  今天已有送件结果 {st.get('note') or st['success']}，跳过(共享额度)")
                 return 0
         except Exception:
             pass
+    if priority_only:
+        if DOMAIN != "www.wenshucha.com":
+            print("--priority-only requires --site www")
+            return 2
+        latest = last_push_times()
+        recent = recently_crawled_priority_urls()
+        cutoff = datetime.now() - timedelta(days=PUSH_COOLDOWN_DAYS)
+        candidates = [f"https://{DOMAIN}{path}" for _, path in PRIORITY_BAIDU_PAGES[DOMAIN]]
+        picked = [url for url in candidates
+                  if url not in recent and latest.get(url, datetime.min) < cutoff and alive(url)][:LIMIT]
+        if not picked:
+            print("主站沒有需要送件且通過驗活的重點頁，本輪未送件")
+            return NO_PRIORITY_TARGETS
+        return dispatch(picked, plan_only)
     urls = []
     if DOMAIN == "www.wenshucha.com":
         for site in CONFIG["sites"]:
@@ -337,12 +384,7 @@ def main():
     if not picked:
         print("没有可推 URL")
         return 0
-    if plan_only:
-        print(f"(--plan 干跑,不占配额)明日队列 {len(picked)} 条:")
-        for u in picked:
-            print(f"  · {u}")
-        return 0
-    return push(picked)
+    return dispatch(picked, plan_only)
 
 
 if __name__ == "__main__":
