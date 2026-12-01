@@ -10,7 +10,7 @@ import subprocess
 
 SGT = dt.timezone(dt.timedelta(hours=8))
 REMOTE = r'''
-import json,pathlib
+import json,pathlib,sqlite3
 root=pathlib.Path('/opt/wenshucha-seo/state/funnel')
 meta=root/'tracking-state.json'
 events=root/'events.jsonl'
@@ -28,8 +28,15 @@ for p in pathlib.Path('/opt/wenshucha-leads/report').glob('*.json'):
   r=json.loads(p.read_text());leads.append({k:r.get(k) for k in ['id','received_at','funnel','kind','bot','self']})
  except ValueError:pass
 for r in rows(pathlib.Path('/opt/mcp-applications/applications.jsonl')):
- leads.append({'id':r.get('id'),'received_at':r.get('ts'),'funnel':r.get('funnel'),'kind':'mcp','bot':r.get('bot'),'self':r.get('self')})
-print(json.dumps({'meta':json.loads(meta.read_text()) if meta.exists() else None,'events':rows(events),'qa':rows(qa),'receipts':leads}))
+ leads.append({'id':r.get('id'),'received_at':r.get('ts'),'funnel':r.get('funnel'),'kind':'mcp','bot':r.get('bot'),'self':r.get('self'),'security_status':r.get('security_status')})
+enterprise=None
+enterprise_path=pathlib.Path('/var/lib/wsc-project-inquiries/inquiries.sqlite3')
+if enterprise_path.is_file():
+ try:
+  with sqlite3.connect(enterprise_path.as_uri()+'?mode=ro',uri=True,timeout=3) as db:
+   enterprise=list(db.execute("SELECT date(created_at, '+8 hours'),project,count(*) FROM inquiries WHERE qa=0 GROUP BY 1,2"))
+ except sqlite3.Error:pass
+print(json.dumps({'meta':json.loads(meta.read_text()) if meta.exists() else None,'events':rows(events),'qa':rows(qa),'receipts':leads,'enterprise_daily':enterprise}))
 '''
 
 def fetch():
@@ -90,7 +97,7 @@ def summarize(data, target):
         accepted.append(event)
         groups[name].add(sid); sources[source][name].add(sid)
         times[sid][name].append(dt.datetime.fromisoformat(event['received_at'].replace('Z','+00:00')).timestamp())
-    receipts = [r for r in data.get("receipts", []) if r.get("received_at") and day(r["received_at"]) == target and not (r.get("funnel") or {}).get("qa") and not r.get("bot") and not r.get("self")]
+    receipts = [r for r in data.get("receipts", []) if r.get("received_at") and day(r["received_at"]) == target and r.get("security_status") != "quarantined" and not (r.get("funnel") or {}).get("qa") and not r.get("bot") and not r.get("self")]
     receipts = list({(r.get('kind'), r.get('id')) if r.get('id') else ('legacy', i): r for i, r in enumerate(receipts)}.values())
     receipt_sids = {r["funnel"]["sid"] for r in receipts if (r.get("funnel") or {}).get("sid")}
     groups["lead_received"].update(receipt_sids)
@@ -121,14 +128,21 @@ def main():
         print(json.dumps({"sid": args.qa_sid, "events": dict(collections.Counter(r["event"] for r in found))})); return
     target = dt.date.fromisoformat(args.date) if args.date else dt.datetime.now(SGT).date() - dt.timedelta(days=1)
     result = summarize(data, target)
+    enterprise = data.get('enterprise_daily')
+    project_ids = ('legal-data-integration', 'judgment-data-entry')
+    result['enterprise_receipts'] = None
+    # The enterprise forms went live partway through 2026-11-30.
+    if isinstance(enterprise, list) and target >= dt.date(2026, 11, 30):
+        today = {project: count for stamp, project, count in enterprise if stamp == target.isoformat()}
+        result['enterprise_receipts'] = {project: today.get(project, 0) for project in project_ids}
     if args.json: print(json.dumps(result, ensure_ascii=False)); return
     if result["status"] == "unmeasured":
         print("*🧭 昨日轉化漏斗:* 尚未開始量測，不能報0或比較轉化率。")
-        print("*📨 昨日實際提交需求:* 此日期尚未建立統一量測，數量未知。")
+        print("*📨 已接入的表單回執:* 此日期尚未建立統一量測，數量未知。")
         return
     c = result["counts"]
     partial = "（上線首日，僅涵蓋上線後時段）" if result["status"] == "partial_first_day" else ""
-    print(f"*🧭 昨日轉化漏斗{partial}:* 進站 {c['landing_sessions']} → 成功檢索 {c['search_success_sessions']} → 展開庫內正文 {c['fulltext_open_sessions']} → 需求提交 {c['search_to_read_to_lead_sessions']}（同訪次鏈）")
+    print(f"*🧭 昨日經典檢索漏斗{partial}:* 埋點進站 {c['landing_sessions']} → 成功檢索 {c['search_success_sessions']} → 展開庫內正文 {c['fulltext_open_sessions']} → 需求提交 {c['search_to_read_to_lead_sessions']}（同訪次鏈，與像素 PV 分開）")
     mcp_sources = {source: counts.get("cta_mcp", 0) for source, counts in result["source_session_counts"].items() if counts.get("cta_mcp", 0)}
     source_text = "、".join(f"{source} {n}" for source, n in sorted(mcp_sources.items(), key=lambda x: (-x[1], x[0]))) or "無已記錄點擊"
     print(f"*🔌 昨日 MCP 入口:* {c['mcp_cta_sessions']} 訪次點擊接入／申請入口（{source_text}）；機構申請 {c['mcp_demand_receipts']} 筆。入口點擊不等於工具調用；獨立 Key 首調與付款未接入本報表，記未知。")
@@ -138,7 +152,14 @@ def main():
         print('*🔎 類案研究入口:* 此日期尚未有可區分目的地的埋點，不能將舊 cta_search 猜成研究導流。')
     else:
         print(f"*🔎 分產品入口:* 研究介紹 {pc['research_intro']}、研究應用 {pc['research_app']} 訪次；經典檢索 {pc['classic_search']}、MCP {pc['mcp']}。各項為獨立去重點擊，非完整轉化鏈；研究註冊來源、微信詢單與收款未知。")
-    print(f"*📨 昨日實際提交需求:* 合計 {c['report_demand_receipts'] + c['mcp_demand_receipts']} 筆（研究報告 {c['report_demand_receipts']} · MCP機構申請 {c['mcp_demand_receipts']}）；按服務端回執去重、排除QA／自訪／已知爬蟲。")
+    print(f"*📨 昨日已接入的表單回執:* 研究報告 {c['report_demand_receipts']} 筆 · MCP 機構申請 {c['mcp_demand_receipts']} 筆（去重並排除已知測試、自訪和爬蟲）。")
+    receipts = result['enterprise_receipts']
+    scope = '（首日只涵蓋上線後）' if target == dt.date(2026, 11, 30) else ''
+    if receipts is None:
+        print("*📨 企業項目詢價台帳:* 此日期資料未知。")
+    else:
+        print(f"*📨 昨日企業項目詢價{scope}:* 法律資料接入 {receipts[project_ids[0]]} 筆 · 裁判文書自動錄入 {receipts[project_ids[1]]} 筆（正式台帳，已排除 QA）。")
+    print("_微信、電話及未入台帳的詢單與付款仍未知。_")
     print(f"_部分正文 {c['fulltext_partial_sessions']} 訪次 · 檢索失敗 {c['search_error_sessions']} 訪次；聯絡點擊／需求提交都不代表付費。_")
 
 if __name__ == "__main__":

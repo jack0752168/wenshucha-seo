@@ -93,16 +93,13 @@ def render_trend(vs_days=1, label=None) -> str:
     head = label if label else (latest["date"] + " · " + base_tag)
     L = ["*🎯 关键词排名*（" + head + "）"]
 
-    # 数据新鲜度:百度没有排名读取 API,快照要靠浏览器登录后台抓,是半人工环节
-    # → 一旦断了,日报会拿着两周前的旧数据接着报,看起来像"今天的排名"。
-    # 用户只看这一项,过期必须自己喊出来,不能靠他去比对小字日期。
     try:
         stale_days = (datetime.now() - datetime.strptime(latest["date"], "%Y-%m-%d")).days
         if stale_days >= 8:
-            L.append(f"⚠️ *这份排名是 {stale_days} 天前抓的,不是今天的* — 百度无排名 API,"
-                     f"快照要登录后台抓,该环节已断更。以下数字仅供参考。")
-    except Exception:
-        pass
+            return (f"*🎯 關鍵詞排名:* 最新排名未取得。最後快照 {latest['date']}"
+                    f"（距今 {stale_days} 天），保留於歷史檔。")
+    except (ValueError, TypeError):
+        return "*🎯 關鍵詞排名:* 快照日期無法驗證，最新排名未知。"
 
     # 诚实铁律(2026-06 Jack 当面骂醒):展现 < RELIABLE 次的「排名」是噪声
     # ——个位数样本 + 个性化(站长/少数访客自己点出来的),绝不当成绩报。
@@ -134,17 +131,13 @@ def render_trend(vs_days=1, label=None) -> str:
                           key=lambda r: r["rank"])
         bidx = _index(base, engine) if base else {}
         if reliable:
-            L.append(f"{flag} {name} 可信排名(展现≥{RELIABLE}):")
+            L.append(f"{flag} {name} 快照（展現≥{RELIABLE}）:")
             for r in reliable[:8]:
                 br = bidx.get(r["kw"])
                 _, tag = _arrow(r["rank"], br["rank"] if br else None)
-                L.append(f"  • {r['kw']} → 第 {fmt_rank(r['rank'])} 名 `{tag}` · 展现{r['impr']}")
-            best = fmt_rank(reliable[0]["rank"])
-            if float(reliable[0]["rank"]) > 10:
-                L.append(f"  ⚠️ 最好的可信排名也才第 {best} 名(第 {int(float(best)//10)+1} 页),还没真进首页")
+                L.append(f"  • {r['kw']} → 平均位置 {fmt_rank(r['rank'])} `{tag}` · 展現 {r['impr']}")
         elif real_rows:
-            L.append(f"{flag} {name}: {len(real_rows)} 个词全是 1-{RELIABLE-1} 次展现的噪声,"
-                     f"无可信排名——别被后台「第1名」骗,真搜不在首页。")
+            L.append(f"{flag} {name} 有 {len(real_rows)} 個詞低於 {RELIABLE} 次展現，排名樣本不足。")
     return "\n".join(L)
 
 
