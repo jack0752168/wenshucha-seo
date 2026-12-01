@@ -89,7 +89,10 @@ def render_trend(vs_days=1, label=None) -> str:
         return "*关键词排名:* 暂无快照(等下次抓取百度/GSC 后开始记录)"
     latest = snaps[-1]
     base = _baseline(snaps, latest["date"], vs_days)
-    base_tag = ("对比 " + base["date"]) if base else "首次记录,无对比基线"
+    windows = latest.get("source_windows", {})
+    if windows:
+        base = None  # The verified console windows have their own scope, separate from legacy snapshots.
+    base_tag = ("对比 " + base["date"]) if base else "獨立快照"
     head = label if label else (latest["date"] + " · " + base_tag)
     L = ["*🎯 关键词排名*（" + head + "）"]
 
@@ -126,6 +129,8 @@ def render_trend(vs_days=1, label=None) -> str:
     # 只列「可信排名」= 展现≥RELIABLE 且非操作符词。这才是真实竞争位置。
     for engine, flag, name in [("baidu", "🇨🇳", "百度"), ("google", "🌍", "Google")]:
         all_rows = latest.get(engine, [])
+        if windows.get(engine):
+            L.append(f"_{flag} {windows[engine]}_")
         real_rows = [r for r in all_rows if not is_noise_kw(r["kw"])]
         reliable = sorted([r for r in real_rows if r.get("impr", 0) >= RELIABLE],
                           key=lambda r: r["rank"])
@@ -135,7 +140,8 @@ def render_trend(vs_days=1, label=None) -> str:
             for r in reliable[:8]:
                 br = bidx.get(r["kw"])
                 _, tag = _arrow(r["rank"], br["rank"] if br else None)
-                L.append(f"  • {r['kw']} → 平均位置 {fmt_rank(r['rank'])} `{tag}` · 展現 {r['impr']}")
+                trend = f" `{tag}`" if base else ""
+                L.append(f"  • {r['kw']} → 平均位置 {fmt_rank(r['rank'])}{trend} · 展現 {r['impr']}")
         elif real_rows:
             L.append(f"{flag} {name} 有 {len(real_rows)} 個詞低於 {RELIABLE} 次展現，排名樣本不足。")
     return "\n".join(L)

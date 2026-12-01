@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / 'state/bing-search-performance.json'
 SGT = dt.timezone(dt.timedelta(hours=8))
 TARGET = 'https://tob.wenshucha.com/cases'
+SIFA = 'https://tob.wenshucha.com/sifa'
 REASONS = {'login_required', 'browser_busy', 'data_unavailable', 'tool_policy', 'network_error'}
 
 def timestamp(s):
@@ -19,9 +20,9 @@ def timestamp(s):
     if value.tzinfo is None: raise ValueError('timestamp needs timezone')
     return value
 
-def validate(reading, now=None):
+def validate(reading, now=None, target=TARGET):
     now = now or dt.datetime.now(dt.timezone.utc)
-    if reading.get('site') != 'https://wenshucha.com/' or reading.get('scope') != 'query_served_page_web' or reading.get('query') != '裁判文书' or reading.get('url') != TARGET:
+    if reading.get('site') != 'https://wenshucha.com/' or reading.get('scope') != 'query_served_page_web' or reading.get('query') != '裁判文书' or reading.get('url') != target:
         raise ValueError('wrong site or scope')
     observed = timestamp(reading['observed_at'])
     start, end = [dt.date.fromisoformat(reading[k]) for k in ['date_start','date_end']]
@@ -38,6 +39,13 @@ def validate(reading, now=None):
         result['avg_position'] = pos
     # Ratio of sums, not an average of rounded daily percentages.
     result['ctr'] = result['clicks'] / result['impressions'] if result['impressions'] else None
+    if 'sifa' in reading and target == TARGET:
+        fields = ('url', 'impressions', 'clicks', 'avg_position')
+        peer = reading['sifa']
+        if not isinstance(peer, dict): raise ValueError('invalid related page')
+        same_window = {key: result[key] for key in ('site','scope','query','observed_at','date_start','date_end','source','evidence')}
+        exact = validate(same_window | {key: peer.get(key) for key in fields}, now, target=SIFA)
+        result['sifa'] = {key: exact[key] for key in fields if key in exact}
     return result
 
 def load():
@@ -80,10 +88,17 @@ def report(state, now=None):
     ctr = f"{reading['ctr']:.2%}" if reading['ctr'] is not None else '無曝光，CTR未定義'
     verified = timestamp(reading['observed_at']).astimezone(SGT).strftime('%m/%d %H:%M')
     line = f"*📈 Bing 點擊率:* {ctr} · 點擊 {reading['clicks']} / 曝光 {reading['impressions']}（{reading['date_start']}～{reading['date_end']}；最近核驗 {verified}）"
-    line += '\n_範圍：Web「裁判文书」→ /cases；平台成熟窗口，非昨日單日或全站。_'
+    line += '\n_範圍：Web「裁判文书」→ /cases；平台所示日期窗口，非昨日單日或全站。_'
     position = reading.get('avg_position')
-    position_label = f'{position:.2f}' if position is not None else '未知'
-    line += f'\n_平台均位 {position_label}；同頁／查詢的裝置交叉與其他詞構成未核驗，不以整域分布代替。_'
+    if reading['impressions'] >= 5:
+        position_label = f'{position:.2f}' if position is not None else '未知'
+        line += f'\n_平台平均位置 {position_label}；裝置交叉與其他詞構成未核驗。_'
+    else:
+        line += '\n_/cases 曝光少於 5 次，排名樣本不足。_'
+    if 'sifa' in reading:
+        peer = reading['sifa']
+        average = f" · 平均位置 {peer['avg_position']:.2f}" if peer['impressions'] >= 5 and 'avg_position' in peer else ''
+        line += f"\n_同詞、同一窗口 → /sifa：{peer['clicks']} 點擊 / {peer['impressions']} 曝光{average}。_"
     if notes: line += '\n⚠️ '+ '；'.join(notes)+'；以上為最後核驗值，不冒充今日新數據。'
     return line
 
