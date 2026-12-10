@@ -93,6 +93,7 @@ echo "--- [7/8] 访问量与来源(Jack 2026-08-18 定案:日报头条就是这�
 python3 scripts/traffic_report.py --daily 2>&1 | tee /tmp/seo_daily_traffic.out
 python3 scripts/funnel_report.py >> /tmp/seo_daily_traffic.out 2>&1
 python3 scripts/bing_report.py report >> /tmp/seo_daily_traffic.out 2>&1
+python3 scripts/baidu_webmaster_report.py report >> /tmp/seo_daily_traffic.out 2>&1
 update_product_usage || echo "  ⚠️ 內部使用看板來源不完整，保留最後成功資料"
 
 echo

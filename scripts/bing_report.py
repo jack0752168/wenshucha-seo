@@ -84,10 +84,14 @@ def report(state, now=None):
     attempt = state.get('last_attempt') or {}
     notes = []
     if age >= 36: notes.append(f'讀數已 {age/24:.1f} 天未更新')
+    data_age = (now.astimezone(SGT).date() - dt.date.fromisoformat(reading['date_end'])).days
+    if data_age > 4:
+        notes.append(f'平台資料截止已逾 {data_age} 天')
     if attempt.get('status') not in (None,'verified'): notes.append('本輪讀取受阻：'+attempt['status'])
     ctr = f"{reading['ctr']:.2%}" if reading['ctr'] is not None else '無曝光，CTR未定義'
     verified = timestamp(reading['observed_at']).astimezone(SGT).strftime('%m/%d %H:%M')
-    line = f"*📈 Bing 點擊率:* {ctr} · 點擊 {reading['clicks']} / 曝光 {reading['impressions']}（{reading['date_start']}～{reading['date_end']}；最近核驗 {verified}）"
+    label = 'Bing 點擊率（歷史讀數）' if age >= 36 or data_age > 4 else 'Bing 點擊率'
+    line = f"*📈 {label}:* {ctr} · 點擊 {reading['clicks']} / 曝光 {reading['impressions']}（{reading['date_start']}～{reading['date_end']}；最近核驗 {verified}）"
     line += '\n_範圍：Web「裁判文书」→ /cases；平台所示日期窗口，非昨日單日或全站。_'
     position = reading.get('avg_position')
     if reading['impressions'] >= 5:

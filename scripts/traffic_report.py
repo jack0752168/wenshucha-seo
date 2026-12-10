@@ -97,13 +97,21 @@ def norm(ref):
 
 out = {}
 
-def pixel_source(q, ref):
+def pixel_tag(q):
     import urllib.parse as U
     tags = {'bing': 'Bing', 'baidu': '百度', 'google': 'Google', 'zhihu': '知乎', 'baijiahao': '百家號', 'weixin': '微信', 'chatgpt': 'ChatGPT', 'copilot': 'Copilot'}
-    tagged = U.parse_qs(U.urlsplit(U.unquote(q.get('p', ''))).query).get('utm_source', [''])[0].lower()
-    if tagged: return tags.get(tagged, '其他標記來源')
+    landing = U.urlsplit(U.unquote(q.get('p', '')))
+    tagged = U.parse_qs(landing.query).get('utm_source', [''])[0].strip().lower()
+    if tagged:
+        return tags.get(tagged, '其他標記來源')
+    return {'/bjh': '百家號', '/zh': '知乎', '/wx': '微信'}.get(landing.path.rstrip('/'))
+
+def untagged_source(ref):
     if not ref: return '直接／來源不明'
     return '站內／自家站' if is_internal(ref) else norm(ref)
+
+def pixel_source(q, ref):
+    return pixel_tag(q) or untagged_source(ref)
 
 # ① 像素口径 —— 真浏览器
 px = {'days': {}, 'paths': Counter(), 'refs': Counter(), 'bots': 0, 'ours': 0, 'total': 0}
@@ -120,13 +128,17 @@ if os.path.exists('%(PX)s'):
         if q.get('w') in PX_W_BOT: px['bots'] += 1; continue
         if ip in OFFICE: px['ours'] += 1; continue
         import urllib.parse as U
-        px['days'].setdefault(d, {'pv': 0, 'ips': [], 'sources': {}})
-        px['days'][d]['pv'] += 1
-        px['days'][d]['ips'].append(ip)
+        day = px['days'].setdefault(d, {'pv': 0, 'ips': [], 'sources': {}, 'tagged_sources': {}})
+        day['pv'] += 1
+        day['ips'].append(ip)
         px['paths'][U.unquote(q.get('p', '?'))[:48]] += 1
         r = U.unquote(q.get('r', ''))
-        source = pixel_source(q, r)
-        sources = px['days'][d]['sources']; sources[source] = sources.get(source, 0) + 1
+        tag = pixel_tag(q)
+        if tag:
+            tagged_sources = day['tagged_sources']
+            tagged_sources[tag] = tagged_sources.get(tag, 0) + 1
+        source = tag or untagged_source(r)
+        sources = day['sources']; sources[source] = sources.get(source, 0) + 1
         if r and not is_internal(r): px['refs'][norm(r)] += 1
 # 2026-10-10：留下「當天打過像素的 IP 集合」，給 ② 的 referer 口徑做真人交叉核驗
 px_ips_by_day = {d: set(v['ips']) for d, v in px['days'].items()}
@@ -354,23 +366,15 @@ def render_daily(d):
         L.append(f"*📊 昨日访问:* 像素暂无昨日数据"
                  + (f"(已累计 {n} 天)" if n else "(像素 08-18 才上线)"))
 
-    # ①.5 渠道归因(2026-08-24 起):百家号没法放链接、无 referer,只能靠 /bjh 短链认。
-    #     像素的 p= 参数现在带完整 query,utm 就在里面。
-    ch = {}
-    for path, n in px["paths"]:
-        import urllib.parse as U
-        if "utm_source=" in path:
-            src = U.parse_qs(path.split("?", 1)[-1]).get("utm_source", ["?"])[0]
-            ch[src] = ch.get(src, 0) + n
-        elif path in ("/bjh", "/zh", "/wx"):
-            ch[{"/bjh": "baijiahao", "/zh": "zhihu", "/wx": "weixin"}[path]] = \
-                ch.get({"/bjh": "baijiahao", "/zh": "zhihu", "/wx": "weixin"}[path], 0) + n
+    # Count tags from all cleaned arrivals for the same complete day as PV.
+    ch = (yd or {}).get("tagged_sources")
     if ch:
-        名 = {"baijiahao": "百家号", "zhihu": "知乎", "weixin": "公众号"}
-        L.append("*🏷 主站像素讀取範圍內的帶標記訪問（累計）:* "
-                 + "、".join(f"{名.get(k, k)} {v}" for k, v in sorted(ch.items(), key=lambda x: -x[1])))
+        L.append("*🏷 昨日主站帶標記訪問（PV）:* "
+                 + "、".join(f"{k} {v}" for k, v in sorted(ch.items(), key=lambda x: (-x[1], x[0]))))
+    elif ch is not None:
+        L.append("_🏷 昨日主站未見帶標記訪問。_")
     else:
-        L.append("_🏷 主站像素讀取範圍暫未見帶標記訪問；tob 來源另列。_")
+        L.append("_🏷 昨日主站帶標記訪問尚無完整讀數。_")
 
     # ①.6 像素口径的来源(2026-09-15 加):referer 口径就算剔了 43.x 仍会残留伪造 referer,
     #     像素是唯一干净口径 —— 两个数并排放,差得离谱时以像素为准。

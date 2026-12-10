@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import bing_report as bing
+import baidu_webmaster_report as baidu
 import funnel_report as funnel
 import traffic_report as traffic
 import build_daily_narrative as narrative
@@ -41,6 +42,31 @@ class DailyMetrics(unittest.TestCase):
         self.assertIn('未取得',traffic.daily_source_line('昨日',None))
         line=traffic.daily_source_line('昨日',{'sources':{'Bing':3,'直接／來源不明':7}})
         self.assertIn('Bing 3（30%）',line);self.assertIn('來源不明',line)
+    def test_tag_counts_are_from_full_landings_in_the_report_day(self):
+        namespace = {}
+        exec(traffic.REMOTE.split('# ① 像素口径', 1)[0], namespace)
+        from urllib.parse import quote
+        long_url = '/solutions/a-long-page-name-that-exceeds-the-display-limit/?utm_source=referral'
+        self.assertEqual(namespace['pixel_tag']({'p': quote(long_url)}), '其他標記來源')
+        self.assertEqual(namespace['pixel_tag']({'p': '/bjh'}), '百家號')
+        yesterday = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        data = {'pixel': {'days': {yesterday: {'pv': 5, 'uv': 4, 'sources': {'其他標記來源': 2},
+                                             'tagged_sources': {'其他標記來源': 2}}}, 'paths': []},
+                'referer': {'available': False, 'windows': {}}, 'tob': {'px_days': {}}}
+        text = traffic.render_daily(data)
+        self.assertIn('昨日主站帶標記訪問（PV）:* 其他標記來源 2', text)
+        self.assertNotIn('未見帶標記訪問', text)
+
+    def test_baidu_keeps_device_and_report_window(self):
+        r = {'site': 'https://www.wenshucha.com/', 'device': 'pc', 'date_start': '2026-10-10',
+             'date_end': '2026-10-10', 'observed_at': '2026-10-12T07:00:00Z', 'impressions': 0,
+             'clicks': 0, 'source': 'baidu_webmaster_ui', 'evidence': 'fixture.json'}
+        text = baidu.report({'main pc': r}, NOW)
+        self.assertIn('主站／電腦', text)
+        self.assertIn('0 展現、0 點擊', text)
+        self.assertIn('昨日數據未取得', text)
+        with self.assertRaises(ValueError):
+            baidu.validate({**r, 'date_end': '2026-10-12'}, NOW)
     def test_mcp_cta_dedup_excludes_qa_and_does_not_become_a_receipt(self):
         base = {'received_at':'2026-11-03T01:00:00Z','event':'cta_mcp','sid':'a','source':'bing'}
         data = {'meta':{'started_at':'2026-10-12T01:00:00Z'}, 'receipts':[], 'events':[
