@@ -130,11 +130,20 @@ def main():
     result = summarize(data, target)
     enterprise = data.get('enterprise_daily')
     project_ids = ('legal-data-integration', 'judgment-data-entry')
+    deployment_start = dt.date(2026, 12, 14)
     result['enterprise_receipts'] = None
     # The enterprise forms went live partway through 2026-11-30.
     if isinstance(enterprise, list) and target >= dt.date(2026, 11, 30):
         today = {project: count for stamp, project, count in enterprise if stamp == target.isoformat()}
         result['enterprise_receipts'] = {project: today.get(project, 0) for project in project_ids}
+        result['enterprise_receipts']['legal-data-integrators'] = (
+            today.get('legal-data-integrators', 0) if target >= deployment_start else None
+        )
+    result['local_deployment_inquiry_coverage'] = (
+        'unknown' if result['enterprise_receipts'] is None or target < deployment_start
+        else 'partial_first_day' if target == deployment_start
+        else 'observed'
+    )
     if args.json: print(json.dumps(result, ensure_ascii=False)); return
     if result["status"] == "unmeasured":
         print("*🧭 昨日轉化漏斗:* 尚未開始量測，不能報0或比較轉化率。")
@@ -158,7 +167,13 @@ def main():
     if receipts is None:
         print("*📨 企業項目詢價台帳:* 此日期資料未知。")
     else:
-        print(f"*📨 昨日企業項目詢價{scope}:* 法律資料接入 {receipts[project_ids[0]]} 筆 · 裁判文書自動錄入 {receipts[project_ids[1]]} 筆（正式台帳，已排除 QA）。")
+        deployment = receipts['legal-data-integrators']
+        if deployment is None:
+            deployment_text = '未知（表單未上線）'
+        else:
+            coverage = '（首日部分時段）' if target == deployment_start else ''
+            deployment_text = f'{deployment} 筆{coverage}'
+        print(f"*📨 昨日企業項目詢價{scope}:* 本地部署 {deployment_text} · 法律資料接入 {receipts[project_ids[0]]} 筆 · 裁判文書自動錄入 {receipts[project_ids[1]]} 筆（正式台帳，已排除 QA）。")
     print("_微信、電話及未入台帳的詢單與付款仍未知。_")
     print(f"_部分正文 {c['fulltext_partial_sessions']} 訪次 · 檢索失敗 {c['search_error_sessions']} 訪次；聯絡點擊／需求提交都不代表付費。_")
 
